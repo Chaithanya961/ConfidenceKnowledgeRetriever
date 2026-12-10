@@ -48,20 +48,42 @@ ConfidenceKnowledgeRetriever/
 
 ## Build & Run
 
-From the `ConfidenceKnowledgeRetriever` directory:
+1. Open a **new** terminal (so your updated `PATH` is loaded) and navigate to the project root:
 
-```powershell
-# Compile source and tests
-New-Item -ItemType Directory -Force -Path out | Out-Null
-$files = Get-ChildItem -Path src, test -Recurse -Filter *.java | Select-Object -ExpandProperty FullName
-javac -d out $files
+   ```powershell
+   cd c:\Mtech\Internship-project\ConfidenceKnowledgeRetriever
+   javac -version
+   java -version
+   ```
 
-# Run the automated test suite (requires -ea to enable Java assertions)
-java -ea -cp out KnowledgeRetrieverTest
+   > **Note:** If `javac` or `java` is not recognized in an older terminal window, open a fresh terminal or invoke `"C:\Program Files\JetBrains\PyCharm 2024.3\jbr\bin\javac.exe"` and `"C:\Program Files\JetBrains\PyCharm 2024.3\jbr\bin\java.exe"` directly.
 
-# Run the interactive console application
-java -cp out main.Main
-```
+2. **Compile and run in Windows PowerShell:**
+
+   ```powershell
+   New-Item -ItemType Directory -Force -Path out | Out-Null
+   javac -d out (Get-ChildItem -Path src, test -Recurse -Filter *.java).FullName
+
+   # Run the automated test suite (requires -ea to enable Java assertions)
+   java -ea -cp out KnowledgeRetrieverTest
+
+   # Run the interactive console application
+   java -cp out main.Main
+   ```
+
+3. **Compile and run in Command Prompt (`cmd`) or Bash / macOS / Linux:**
+
+   ```cmd
+   mkdir out
+   javac -d out src/exception/*.java src/model/*.java src/service/*.java src/main/*.java test/*.java
+   java -ea -cp out KnowledgeRetrieverTest
+   java -cp out main.Main
+   ```
+
+4. **Run from an IDE (VS Code / IntelliJ IDEA / Eclipse):**
+   - Open the `ConfidenceKnowledgeRetriever` folder as your project root.
+   - Ensure `src` is configured as the Sources Root and the project SDK is JDK 17 or 21.
+   - Run `main.Main`.
 
 ### Example Queries
 
