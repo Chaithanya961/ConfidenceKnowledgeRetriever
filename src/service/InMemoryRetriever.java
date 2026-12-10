@@ -52,6 +52,13 @@ public class InMemoryRetriever implements Retriever {
         return documents.size();
     }
 
+    /**
+     * Returns an unmodifiable snapshot of all stored documents in insertion order.
+     */
+    public List<Document> getAllDocuments() {
+        return List.copyOf(documents);
+    }
+
     @Override
     public List<Result> retrieve(Query query) throws EmptyQueryException, KnowledgeBaseEmptyException {
         if (documents.isEmpty()) {

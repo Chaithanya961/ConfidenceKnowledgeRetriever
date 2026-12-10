@@ -4,9 +4,21 @@ import main.Main;
 import model.Document;
 import model.Query;
 import model.Result;
+import service.DocumentLoader;
+import service.EnvConfig;
+import service.GeminiService;
 import service.InMemoryRetriever;
 import service.ResponseDecider;
+import service.SemanticRetriever;
+import web.JsonUtil;
+import web.WebServer;
 
+import java.net.URI;
+import java.net.http.HttpClient;
+import java.net.http.HttpRequest;
+import java.net.http.HttpResponse;
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.util.Collections;
 import java.util.List;
 
@@ -24,6 +36,9 @@ public class KnowledgeRetrieverTest {
         testFindByIdAndUpdate();
         testResponseDeciderBoundaries();
         testEndToEndThreeQueryTypes();
+        testEnvConfigAndGeminiGuardrail();
+        testDocumentLoaderAndSemanticMath();
+        testWebServerRoutesAndApi();
         System.out.println("All KnowledgeRetrieverTest assertions passed.");
     }
 
@@ -122,5 +137,121 @@ public class KnowledgeRetrieverTest {
         double unrelatedScore = unrelated.isEmpty() ? 0.0 : unrelated.get(0).getScore();
         assert unrelatedScore < 0.40 : "Expected unrelated score < 0.40, got: " + unrelatedScore;
         assert decider.decide(unrelated).equals("I don't know.");
+    }
+
+    private static void testEnvConfigAndGeminiGuardrail() throws Exception {
+        Path tempEnv = Files.createTempFile("ckr-test", ".env");
+        try {
+            Files.writeString(tempEnv, "# comment\nTEST_KEY_SAMPLE='secret-123'\n");
+            assert EnvConfig.get("TEST_KEY_SAMPLE", tempEnv).equals("secret-123")
+                    : "Expected EnvConfig to parse quoted .env value.";
+        } finally {
+            Files.deleteIfExists(tempEnv);
+        }
+
+        String sampleGeminiJson = "{\"candidates\":[{\"content\":{\"parts\":[{\"text\":\"Hello\\nWorld\"}]}}]}";
+        assert JsonUtil.extractGeminiText(sampleGeminiJson).equals("Hello\nWorld")
+                : "Expected JsonUtil.extractGeminiText to unescape response text.";
+
+        GeminiService gemini = new GeminiService("dummy-key", GeminiService.DEFAULT_MODEL);
+        Document doc = new Document("D1", "What is JVM", "java virtual machine", "JVM runs bytecode.");
+        GeminiService.GenerationResult blocked = gemini.generateGroundedAnswer(
+                new Query("cafeteria menu"), List.of(new Result(doc, 0.20)));
+        assert blocked.status().equals("BLOCKED") : "Expected BLOCKED status below 0.40.";
+
+        GeminiService unconfigured = new GeminiService("", GeminiService.DEFAULT_MODEL);
+        GeminiService.GenerationResult missingKey = unconfigured.generateGroundedAnswer(
+                new Query("What is JVM"), List.of(new Result(doc, 1.00)));
+        assert missingKey.status().equals("UNCONFIGURED") : "Expected UNCONFIGURED status when key is empty.";
+
+        GeminiService.GenerationResult fallbackUnconfigured = unconfigured.generateAnswer(
+                new Query("Who won the cup"), List.of(new Result(doc, 0.10)), true);
+        assert fallbackUnconfigured.status().equals("UNCONFIGURED")
+                : "Expected UNCONFIGURED when fallback enabled without API key.";
+    }
+
+    private static void testDocumentLoaderAndSemanticMath() throws Exception {
+        InMemoryRetriever csvRetriever = new InMemoryRetriever();
+        int csvCount = DocumentLoader.loadFromCsv(Main.DEFAULT_CSV_PATH, csvRetriever);
+        assert csvCount >= 500 : "Expected at least 500 CSV documents, got: " + csvCount;
+        assert csvRetriever.findById("DOC-500").isPresent() : "Expected DOC-500 from CSV.";
+
+        Path tempTxt = Files.createTempFile("ckr-txt", ".txt");
+        try {
+            Files.writeString(tempTxt, "# sample\nTXT-1|What is HTTP|http protocol web|HTTP transfers web pages.\n");
+            InMemoryRetriever txtRetriever = new InMemoryRetriever();
+            int txtCount = DocumentLoader.loadFromTxt(tempTxt, txtRetriever);
+            assert txtCount == 1 && txtRetriever.findById("TXT-1").isPresent()
+                    : "Expected 1 TXT document loaded.";
+        } finally {
+            Files.deleteIfExists(tempTxt);
+        }
+
+        double identical = SemanticRetriever.calculateCosineSimilarity(
+                new double[]{1.0, 2.0, 3.0}, new double[]{1.0, 2.0, 3.0});
+        double orthogonal = SemanticRetriever.calculateCosineSimilarity(
+                new double[]{1.0, 0.0}, new double[]{0.0, 1.0});
+        assert Math.abs(identical - 1.0) < 1e-9 : "Identical vectors should have cosine 1.0.";
+        assert Math.abs(orthogonal) < 1e-9 : "Orthogonal vectors should have cosine 0.0.";
+
+        assert SemanticRetriever.calibrateScore(0.82) == 1.0 : "Expected calibrated ceiling 1.0.";
+        assert SemanticRetriever.calibrateScore(0.52) == 0.0 : "Expected calibrated floor 0.0.";
+
+        List<double[]> parsed = JsonUtil.extractEmbeddingVectors("{\"embedding\":{\"values\":[0.5,-0.25,0.125]}}");
+        assert parsed.size() == 1 && parsed.get(0).length == 3 : "Expected 1 vector of length 3.";
+    }
+
+    private static void testWebServerRoutesAndApi() throws Exception {
+        WebServer server = new WebServer(new GeminiService("", GeminiService.DEFAULT_MODEL));
+        server.start(0);
+        try (HttpClient client = HttpClient.newHttpClient()) {
+            String baseUrl = "http://127.0.0.1:" + server.getPort();
+
+            for (String route : List.of("/", "/how-it-works", "/scoring", "/knowledge-base")) {
+                HttpResponse<String> pageRes = client.send(
+                        HttpRequest.newBuilder(URI.create(baseUrl + route)).GET().build(),
+                        HttpResponse.BodyHandlers.ofString());
+                assert pageRes.statusCode() == 200 : "Expected 200 for " + route;
+                assert pageRes.body().contains("Confidence Knowledge Retriever") : "Missing layout on " + route;
+            }
+
+            // Test exact match via /api/ask
+            HttpResponse<String> exactRes = client.send(
+                    HttpRequest.newBuilder(URI.create(baseUrl + "/api/ask"))
+                            .header("Content-Type", "application/json")
+                            .POST(HttpRequest.BodyPublishers.ofString("{\"question\":\"What is JVM in Java?\"}"))
+                            .build(),
+                    HttpResponse.BodyHandlers.ofString());
+            assert exactRes.statusCode() == 200 : "Expected 200 for exact /api/ask";
+            assert exactRes.body().contains("\"tier\":\"HIGH\"") : "Expected HIGH tier: " + exactRes.body();
+
+            // Test blank input via /api/ask
+            HttpResponse<String> emptyRes = client.send(
+                    HttpRequest.newBuilder(URI.create(baseUrl + "/api/ask"))
+                            .header("Content-Type", "application/json")
+                            .POST(HttpRequest.BodyPublishers.ofString("{\"question\":\"   \"}"))
+                            .build(),
+                    HttpResponse.BodyHandlers.ofString());
+            assert emptyRes.statusCode() == 400 : "Expected 400 for blank query";
+            assert emptyRes.body().contains("EmptyQueryException") : "Expected EmptyQueryException errorType";
+
+            // Test GET & POST /api/documents
+            HttpResponse<String> addRes = client.send(
+                    HttpRequest.newBuilder(URI.create(baseUrl + "/api/documents"))
+                            .header("Content-Type", "application/json")
+                            .POST(HttpRequest.BodyPublishers.ofString(
+                                    "{\"id\":\"DOC-13\",\"title\":\"What is Docker\",\"content\":\"docker containers\",\"answer\":\"Docker packages apps in containers.\"}"))
+                            .build(),
+                    HttpResponse.BodyHandlers.ofString());
+            assert addRes.statusCode() == 201 : "Expected 201 for adding document";
+
+            HttpResponse<String> docsRes = client.send(
+                    HttpRequest.newBuilder(URI.create(baseUrl + "/api/documents")).GET().build(),
+                    HttpResponse.BodyHandlers.ofString());
+            assert docsRes.statusCode() == 200 && docsRes.body().contains("DOC-13")
+                    : "Expected DOC-13 in /api/documents";
+        } finally {
+            server.stop();
+        }
     }
 }

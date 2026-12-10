@@ -6,6 +6,8 @@ A modular Java console application that retrieves Q&A documents from an in-memor
 
 ```text
 ConfidenceKnowledgeRetriever/
+├── data/
+│   └── knowledge_base.csv                    # 500 Q&A documents loaded at startup
 ├── src/
 │   ├── exception/
 │   │   ├── EmptyQueryException.java          # Thrown on null, blank, or punctuation-only queries
@@ -17,20 +19,30 @@ ConfidenceKnowledgeRetriever/
 │   ├── service/
 │   │   ├── Retriever.java                    # Strategy interface (addDocument, retrieve)
 │   │   ├── InMemoryRetriever.java            # ArrayList + HashMap storage & Jaccard scoring
-│   │   └── ResponseDecider.java              # Threshold-based response decision engine
-│   └── main/
-│       └── Main.java                         # Console Scanner loop & 12 sample Java Q&As
+│   │   ├── SemanticRetriever.java            # Gemini embeddings + calibrated Cosine Similarity
+│   │   ├── DocumentLoader.java               # CSV and pipe-delimited TXT loader/persistence
+│   │   ├── ResponseDecider.java              # Threshold-based response decision engine
+│   │   ├── GeminiService.java                # Confidence-gated Gemini RAG + General Fallback
+│   │   └── EnvConfig.java                    # Loads GEMINI_API_KEY from env or .env
+│   ├── main/
+│   │   └── Main.java                         # Console Scanner loop & 12 sample Java Q&As
+│   └── web/
+│       ├── WebServer.java                    # Local HTTP server (http://localhost:8080 / 8090)
+│       ├── WebPages.java                     # 4 interactive & layman-friendly HTML pages
+│       ├── WebLayout.java                    # Shared navigation & responsive dark theme
+│       └── JsonUtil.java                     # Zero-dependency JSON helper
 └── test/
     └── KnowledgeRetrieverTest.java           # Assertion-based unit & integration tests
 ```
 
 ### Design Highlights
 
-- **Pluggable Retrieval (`Retriever`):** `Main` depends only on the `Retriever` interface, allowing `InMemoryRetriever` to be swapped later for file-backed loaders (`.csv`/`.txt`) or TF-IDF/Cosine retrievers without modifying the console application.
+- **Pluggable Retrieval (`Retriever`):** `Main` and `WebServer` depend on the `Retriever` interface, supporting both `InMemoryRetriever` (Jaccard word overlap) and `SemanticRetriever` (`gemini-embedding-001` embeddings + calibrated Cosine Similarity).
+- **File-Based Knowledge Base (`DocumentLoader`):** Loads 500 Q&A documents from `data/knowledge_base.csv` (and supports `.txt` pipe-delimited files), falling back to built-in samples if the file is absent.
+- **Disk Embedding Cache (`SemanticRetriever`):** Persists precomputed `gemini-embedding-001` vectors to `data/embeddings.cache` (gitignored) so subsequent startups load all 500 vectors immediately.
 - **Storage (`InMemoryRetriever`):** Uses an `ArrayList<Document>` for Stream-based scoring and a `HashMap<String, Document>` for $O(1)$ ID lookups via `findById(String id)`.
-- **Similarity Scoring:** Tokenizes text to lowercase alphanumeric words and computes Jaccard Similarity:
-  $$\text{Jaccard}(A, B) = \frac{|A \cap B|}{|A \cup B|}$$
-  Each document is scored against both its `title` and `content` tokens, taking the higher score in `[0.0, 1.0]`.
+- **Similarity Scoring:** Supports both **Jaccard Similarity** ($\frac{|A \cap B|}{|A \cup B|}$ across normalized tokens) and **Cosine Similarity** on Gemini text embeddings (matching paraphrased questions even without exact word overlap).
+- **Confidence-Gated Gemini RAG & Fallback:** Grounded answers use `gemini-3.5-flash-lite` above `0.40`; below `0.40`, Strict RAG blocks AI to prevent hallucination, with an optional UI toggle for General Gemini Fallback.
 - **Stream Ranking:** Filters out `0.0` scores and sorts remaining `Result` objects in descending order using `Comparator.comparingDouble(Result::getScore).reversed()`.
 
 ## Confidence Threshold Rules (`ResponseDecider`)
@@ -44,6 +56,7 @@ ConfidenceKnowledgeRetriever/
 ## Prerequisites
 
 - **JDK 17 or JDK 21** (`javac` and `java`)
+- Optional Gemini AI RAG mode: copy `.env.example` to `.env` (gitignored) and set `GEMINI_API_KEY` and `GEMINI_MODEL` (defaults to `gemini-3.5-flash-lite`)
 - Optional IDE: IntelliJ IDEA Community Edition, Eclipse, or VS Code with the Extension Pack for Java
 
 ## Build & Run
@@ -67,7 +80,10 @@ ConfidenceKnowledgeRetriever/
    # Run the automated test suite (requires -ea to enable Java assertions)
    java -ea -cp out KnowledgeRetrieverTest
 
-   # Run the interactive console application
+   # Run the local website (http://localhost:8080)
+   java -cp out web.WebServer
+
+   # Or run the interactive console application
    java -cp out main.Main
    ```
 
@@ -75,10 +91,16 @@ ConfidenceKnowledgeRetriever/
 
    ```cmd
    mkdir out
-   javac -d out src/exception/*.java src/model/*.java src/service/*.java src/main/*.java test/*.java
+   javac -d out src/exception/*.java src/model/*.java src/service/*.java src/main/*.java src/web/*.java test/*.java
    java -ea -cp out KnowledgeRetrieverTest
-   java -cp out main.Main
+   java -cp out web.WebServer
    ```
+
+4. **Local Web Pages (when running `web.WebServer`):**
+   - `http://localhost:8080/` — Ask & Test (live confidence meter, cleaned tokens, ranked matches)
+   - `http://localhost:8080/how-it-works` — Plain-English guide to how retrieval works
+   - `http://localhost:8080/scoring` — Jaccard similarity & threshold explorer with interactive calculator
+   - `http://localhost:8080/knowledge-base` — Live Q&A cards, add-document form, and code architecture map
 
 4. **Run from an IDE (VS Code / IntelliJ IDEA / Eclipse):**
    - Open the `ConfidenceKnowledgeRetriever` folder as your project root.

@@ -5,10 +5,15 @@ import exception.KnowledgeBaseEmptyException;
 import model.Document;
 import model.Query;
 import model.Result;
+import service.DocumentLoader;
+import service.GeminiService;
 import service.InMemoryRetriever;
 import service.ResponseDecider;
 import service.Retriever;
+import service.SemanticRetriever;
 
+import java.io.IOException;
+import java.nio.file.Path;
 import java.util.List;
 import java.util.Scanner;
 
@@ -17,15 +22,23 @@ import java.util.Scanner;
  */
 public class Main {
 
-    public static void main(String[] args) {
-        Retriever retriever = new InMemoryRetriever();
-        ResponseDecider decider = new ResponseDecider();
+    public static final Path DEFAULT_CSV_PATH = Path.of("data/knowledge_base.csv");
 
-        int loadedCount = loadSampleDocuments(retriever);
+    public static void main(String[] args) {
+        SemanticRetriever semanticRetriever = new SemanticRetriever();
+        Retriever retriever = semanticRetriever.isSemanticAvailable() ? semanticRetriever : new InMemoryRetriever();
+        ResponseDecider decider = new ResponseDecider();
+        GeminiService gemini = new GeminiService();
+
+        int loadedCount = loadDefaultKnowledgeBase(retriever);
 
         System.out.println("=== Confidence Knowledge Retriever ===");
-        System.out.println("Loaded " + loadedCount + " Java knowledge base documents.");
+        System.out.println("Loaded " + loadedCount + " knowledge base documents.");
+        System.out.println("Retriever: " + (semanticRetriever.isSemanticAvailable()
+                ? "Semantic Embeddings + Cosine (" + SemanticRetriever.DEFAULT_EMBEDDING_MODEL + ")"
+                : "In-Memory Jaccard Similarity"));
         System.out.println("Thresholds: >= 0.75 (Direct) | 0.40 - 0.74 (Low confidence) | < 0.40 (Unknown)");
+        System.out.println("Gemini RAG: " + (gemini.isConfigured() ? "enabled (" + gemini.getModel() + ")" : "unconfigured (deterministic mode)"));
 
         try (Scanner scanner = new Scanner(System.in)) {
             while (true) {
@@ -52,6 +65,11 @@ public class Main {
                                 top.getDocument().getId(), top.getDocument().getTitle());
                         System.out.printf("Score: %.2f | Decision: %s%n", top.getScore(), decision);
                     }
+
+                    if (gemini.isConfigured()) {
+                        GeminiService.GenerationResult ai = gemini.generateGroundedAnswer(query, results);
+                        System.out.printf("Gemini AI [%s]: %s%n", ai.status(), ai.text());
+                    }
                 } catch (EmptyQueryException | KnowledgeBaseEmptyException e) {
                     System.out.println("Error: " + e.getMessage());
                 }
@@ -60,7 +78,22 @@ public class Main {
     }
 
     /**
-     * Populates the retriever with 12 sample Java Q&A documents.
+     * Loads documents from data/knowledge_base.csv when available, falling back to built-in samples.
+     */
+    public static int loadDefaultKnowledgeBase(Retriever retriever) {
+        try {
+            int loaded = DocumentLoader.loadFromCsv(DEFAULT_CSV_PATH, retriever);
+            if (loaded > 0) {
+                return loaded;
+            }
+        } catch (IOException ignored) {
+            // Fall back to built-in sample documents if CSV cannot be read.
+        }
+        return loadSampleDocuments(retriever);
+    }
+
+    /**
+     * Populates the retriever with 12 built-in sample Java Q&A documents.
      */
     public static int loadSampleDocuments(Retriever retriever) {
         List<Document> samples = List.of(

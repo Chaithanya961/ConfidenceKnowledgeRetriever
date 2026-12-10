@@ -1,3 +1,9 @@
+# Environment secrets & local embedding cache
+.env
+.env.*
+!.env.example
+data/embeddings.cache
+
 # Compiled output
 out/
 bin/
